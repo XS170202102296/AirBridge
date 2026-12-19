@@ -5,6 +5,17 @@
 
 > 许可：GPL-3.0（见 [LICENSE](LICENSE)）。仓库只含自研源码与测试脚本，**不含任何第三方二进制**（JDK、Android SDK、ffmpeg 等均需自备）。
 
+## 下载预编译版本
+
+不想自己编译的话，直接到 [**Releases**](https://github.com/XS170202102296/AirBridge/releases) 下载：
+
+| 文件 | 说明 |
+|---|---|
+| `AirBridge-2.4-win-x64.zip` | 推荐：解压即用，含电脑端 exe、原生捕获编码模块、电视端 APK 与本说明 |
+| `AirBridge.exe` | 电脑端主程序（需 .NET 8 Desktop Runtime x64） |
+| `AirBridge.Native.exe` | 原生捕获 / H.264 编码模块，放到 `bin\` 目录（压缩包里已含） |
+| `AirBridgeTV.apk` | 电视端（Android 4.4.4 及以上），可直接覆盖升级 |
+
 ## 特性
 
 - **画面**：Windows.Graphics.Capture 事件驱动抓屏（画面不动就不回调，静态桌面 CPU 接近 0）→ D3D11 视频处理器（缩放 + BGRA→NV12）→ Media Foundation H.264 硬编（Baseline、无 B 帧）→ 自研 RTP（H.264 FU-A，NACK 重传、512 槽重排窗、缺口跳过、按需强制关键帧、自适应码率）→ 电视端 MediaCodec 硬解到 SurfaceView。
