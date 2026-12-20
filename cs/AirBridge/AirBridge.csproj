@@ -12,7 +12,7 @@
     <ApplicationIcon></ApplicationIcon>
     <SatelliteResourceLanguages>zh-Hans</SatelliteResourceLanguages>
     <DebugType>none</DebugType>
-    <Version>2.4.0</Version>
+    <Version>2.5.0</Version>
     <Product>AirBridge 轻投</Product>
     <Description>面向 Windows 与 Android 4.4 老电视的低延迟屏幕镜像与投屏工具</Description>
     <PublishSingleFile>true</PublishSingleFile>

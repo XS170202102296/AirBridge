@@ -113,10 +113,13 @@ def v_nack(now):
 v_dropped_once = set()
 v_ka = 0
 v_bye = 0
+v_ka_pv = 0            # APK 2.2：KA 里带 " pv=" 的条数（PC 2.5+）
+v_ka_cap = 0           # 带 " cap=" 的条数
+v_ka_shown = ""
 
 
 def v_on_packet(data, now):
-    global v_expected, v_deadline, v_lost, v_seen, v_injected_drops, v_ka, v_bye
+    global v_expected, v_deadline, v_lost, v_seen, v_injected_drops, v_ka, v_bye, v_ka_pv, v_ka_cap, v_ka_shown
     if len(data) >= 12 and data[:2] == b"AI":
         # 带外小包：不是 RTP（首字节 'A'），不占 seq、不进重排缓冲。
         if data.startswith(b"AIRBRIDGE-BYE"):
@@ -124,6 +127,12 @@ def v_on_packet(data, now):
             DBG("BYE #%d" % v_bye)
         elif data.startswith(b"AIRBRIDGE-KA"):
             v_ka += 1
+            if b" pv=" in data:
+                v_ka_pv += 1
+                if not v_ka_shown:
+                    v_ka_shown = data.decode("ascii", "replace")
+            if b" cap=" in data:
+                v_ka_cap += 1
         return
     if len(data) < 13:
         return
@@ -304,7 +313,8 @@ while True:
             if kind == "v":
                 if not v_ack_sent:
                     v_ack_sent = True
-                    send_ctrl("AIRBRIDGE-TV OK")
+                    # 与 APK 2.2 一致：OK/STAT 尾部带 " pv=2 cap=0x1f"（NACK|KEYFRAME|AUDIO_PCM20|STAT|PLC）
+                    send_ctrl("AIRBRIDGE-TV OK pv=2 cap=0x1f")
                 v_on_packet(data, now)
             else:
                 a_parse(data, now)
@@ -322,8 +332,8 @@ while True:
         last_stat = now
         if MODE == "abr" and 7.0 <= elapsed < 12.0:
             inject_loss += 6
-        send_ctrl("AIRBRIDGE-TV STAT vloss=%d vrec=%d vdrop=0 vdec=%d abuf=118 arec=0 apad=0 ares=0 rssi=-52"
-                  % (v_lost + inject_loss, v_rec, v_pkts))
+        send_ctrl("AIRBRIDGE-TV STAT vloss=%d vrec=%d vdrop=0 vdec=%d abuf=118 arec=0 apad=0 ares=0 ahole=%d rssi=-52 pv=2 cap=0x1f"
+                  % (v_lost + inject_loss, v_rec, v_pkts, a_hole))
     time.sleep(0.002)
 
 res = {
@@ -350,6 +360,9 @@ res = {
     "audio_other_pt": a_pt_other,
     "audio_bytes": a_bytes,
     "out_of_band_keepalive": v_ka,
+    "out_of_band_keepalive_with_pv": v_ka_pv,
+    "out_of_band_keepalive_with_cap": v_ka_cap,
+    "keepalive_sample": v_ka_shown,
     "out_of_band_bye": v_bye,
 }
 print(json.dumps(res, ensure_ascii=False, indent=2))

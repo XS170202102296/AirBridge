@@ -76,6 +76,7 @@ public class MainActivity extends Activity {
     android.net.wifi.WifiManager.WifiLock wifiLock;
     volatile boolean mirroring;
     long mirrorHintUntil;
+    boolean audioOldPc;      // 对端声明了 pv 但缺少 CAP_AUDIO_PCM20 → 停用电视端声音并提示升级电脑端
 
     // ------------------------------------------------------------------ 生命周期
     @Override
@@ -132,6 +133,7 @@ public class MainActivity extends Activity {
             sb.append(" arec=").append(audioRx.recovered());
             sb.append(" apad=").append(audioRx.pads());
             sb.append(" ares=").append(audioRx.resyncs());
+            sb.append(" ahole=").append(audioRx.holes());   // 缺段块数（APK 2.2+）：电脑端 tvstat 用来判断音频是否真丢包
         }
         // 信号强度每 ~5 秒采一次就够（getConnectionInfo 在 4.4 上是一次 binder 调用，不必每秒问）
         if ((statTick++ % 5) == 0) {
@@ -141,6 +143,7 @@ public class MainActivity extends Activity {
                 if (rssi < 0 && rssi > -127) sb.append(" rssi=").append(rssi);
             } catch (Exception e) { }
         }
+        sb.append(Proto.tail());   // " pv=2 cap=0x.."：老电脑端忽略多出的 token
         rtp.sendControl(sb.toString());
     }
 
@@ -230,11 +233,24 @@ public class MainActivity extends Activity {
                         if (rtp.nacks() > 0) sb.append("  重传请求 ").append(rtp.nacks());
                         sb.append('\n');
                     }
-                    if (audioRx != null && audioRx.isStarted()) {
+                    // APK 2.2：对端（电脑端）声明了协议能力但缺少 PCM20 → 老音频协议，停掉声音免得放噪音。
+                    // 对端没声明 pv（2.4 及以前的电脑端）时按 pv1 兼容，照常播放（与 APK 2.1 相同）。
+                    boolean oldPcAudio = rtp != null && rtp.peerProtocol() > 0
+                            && (rtp.peerCaps() & Proto.CAP_AUDIO_PCM20) == 0;
+                    if (oldPcAudio) {
+                        if (!audioOldPc) {
+                            audioOldPc = true;
+                            try { if (audioRx != null) audioRx.stop(); } catch (Exception e) { }
+                            Log.w(TAG, "peer pv=" + rtp.peerProtocol() + " cap=0x"
+                                    + Integer.toHexString(rtp.peerCaps()) + " lacks AUDIO_PCM20; audio off");
+                        }
+                        sb.append("声音  电脑端版本过旧（需 2.3 以上），已停用电视端声音\n");
+                    } else if (audioRx != null && audioRx.isStarted()) {
                         sb.append("声音  ").append(audioRx.format());
                         sb.append("  缓冲 ").append(audioRx.bufferMs()).append("ms");
                         if (audioRx.resyncs() > 0) sb.append("  重同步 ").append(audioRx.resyncs());
                         if (audioRx.pads() > 0) sb.append("  补音 ").append(audioRx.pads());
+                        if (audioRx.holes() > 0) sb.append("  丢块 ").append(audioRx.holes());
                         if (audioRx.recovered() > 0) sb.append("  修复 ").append(audioRx.recovered());
                         String ae = audioRx.error();
                         if (ae != null && ae.length() > 0) sb.append("\n错误  ").append(ae);
@@ -331,7 +347,9 @@ public class MainActivity extends Activity {
             // 这一句 "AIRBRIDGE-TV OK" 就是"电视已点亮"的确认，没有它
             // 电脑那边只能看到"发出去了"，无法区分"电视在放"和"电视没装应用"。
             // 1.8 起复用 RtpVideo 的控制 socket（NACK/STAT 也走它），不再每次新建线程和端口。
-            if (rtp != null) rtp.sendControl("AIRBRIDGE-TV OK");
+            // 2.2 起尾部带 " pv=2 cap=0x.."（协议代号 + 能力位）；老电脑端只做 startsWith("AIRBRIDGE-TV") 匹配，不受影响。
+            audioOldPc = false;
+            if (rtp != null) rtp.sendControl(Proto.tvHello());
         }
         if (avc != null && surface != null) avc.setSurface(surface);
         refresh();

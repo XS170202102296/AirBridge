@@ -1,4 +1,6 @@
-# AvcDecoder 参考链保护（resync）状态机测试：在电脑 JVM 上用桩 MediaCodec 记录被喂进解码器的帧
+# 电视端纯 Java 逻辑的 JVM 测试（不需要真电视 / Android SDK）：
+#   1) AvcDecoder 参考链保护状态机（桩 MediaCodec，24 项）
+#   2) Plc 5 ms 丢包隐藏 + Proto pv/cap 解析（纯 Java，无桩）
 # 用法： pwsh -File tests\avctest\run.ps1 [-Jdk <JDK目录>]
 param([string]$Jdk = "")
 $ErrorActionPreference = "Stop"
@@ -24,9 +26,16 @@ $files = @(
     (Join-Path $here 'android\media\MediaFormat.java'),
     (Join-Path $here 'android\media\MediaCodec.java'),
     (Join-Path $repo 'tvapp\src\tv\airbridge\Sps.java'),
+    (Join-Path $repo 'tvapp\src\tv\airbridge\Proto.java'),
+    (Join-Path $repo 'tvapp\src\tv\airbridge\Plc.java'),
     (Join-Path $repo 'tvapp\src\tv\airbridge\AvcDecoder.java'),
-    (Join-Path $here 'tv\airbridge\AvcDecoderTest.java'))
+    (Join-Path $here 'tv\airbridge\AvcDecoderTest.java'),
+    (Join-Path $here 'tv\airbridge\PlcTest.java'))
 & "$Jdk\bin\javac.exe" -encoding UTF-8 -d $out @files
 if ($LASTEXITCODE -ne 0) { throw 'javac failed' }
 & "$Jdk\bin\java.exe" '-Dfile.encoding=UTF-8' -cp $out tv.airbridge.AvcDecoderTest
-exit $LASTEXITCODE
+$rc1 = $LASTEXITCODE
+& "$Jdk\bin\java.exe" '-Dfile.encoding=UTF-8' -cp $out tv.airbridge.PlcTest
+$rc2 = $LASTEXITCODE
+if ($rc1 -ne 0 -or $rc2 -ne 0) { exit 1 }
+exit 0

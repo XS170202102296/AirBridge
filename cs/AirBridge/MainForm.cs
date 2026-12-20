@@ -160,7 +160,7 @@ public sealed class MainForm : Form
         var slogan = Lab("轻投  /  让老电视也能流畅接住电脑画面", 8.8f); slogan.Location = new Point(78, 43);
         var versionPill = new StatusPill
         {
-            Text = "2.0", ForeColor = T.Primary, Width = 46, Height = 22,
+            Text = "2.5", ForeColor = T.Primary, Width = 46, Height = 22,
             Location = new Point(brand.Left + TextRenderer.MeasureText(brand.Text, brand.Font).Width + 16, 17)
         };
         _header.Controls.AddRange(new Control[] { brand, slogan, versionPill });
@@ -1460,6 +1460,7 @@ public sealed class MainForm : Form
                     if (_rtp.TvAudioRecovered > 0) detail.Append($" · 音频修复 {_rtp.TvAudioRecovered}");
                     if (_rtp.TvAudioPads > 0 || _rtp.TvAudioResync > 0)
                         detail.Append($" · 音频补音 {_rtp.TvAudioPads}/重同步 {_rtp.TvAudioResync}");
+                    if (_rtp.TvAudioHoles > 0) detail.Append($" · 音频丢块 {_rtp.TvAudioHoles}");
                     if (_rtp.TvVideoSync > 0) detail.Append($" · 画面重新同步 {_rtp.TvVideoSync}");
                     if (_rtp.TargetKbps != _rtp.BitrateKbps)
                         detail.Append($" · 码率自适应 {_rtp.TargetKbps / 1000.0:0.0} Mbps");

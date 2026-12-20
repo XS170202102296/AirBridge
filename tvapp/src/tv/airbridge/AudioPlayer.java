@@ -64,6 +64,8 @@ public class AudioPlayer implements Runnable {
     byte[] curBuf = new byte[0];    // 正在收的这一块
     int curStart = -1;              // 正在收的块的起始 seq
     int curMask;                    // 4 位：哪几段已经收到
+    byte[] prevTail = new byte[0];  // APK 2.2：上一块最后 5 ms，PLC 的衰减源
+    boolean fadeNext;               // APK 2.2：上一块以缺口结尾 → 本块开头 1 ms 淡入
     long curLastPcmNs;
     volatile long writtenFrames;    // 已写入 AudioTrack 的帧数
     volatile long anchorNs;         // 预灌静音写完的时刻，用来估算"已播多少"
@@ -105,6 +107,7 @@ public class AudioPlayer implements Runnable {
     public int resyncs() { return resyncs; }
     public int pads() { return pads; }
     public int recovered() { return recovered; }
+    public int holes() { return holeBlocks; }     // 缺段块数（STAT 的 ahole=，供电脑端 tvstat 诊断）
     public String error() { return error; }
 
     public String format() {
@@ -263,6 +266,13 @@ public class AudioPlayer implements Runnable {
         byte[] out = new byte[blockBytes];
         System.arraycopy(curBuf, 0, out, 0, blockBytes);
         if (curMask == 15) fullBlocks++; else holeBlocks++;
+        // APK 2.2：5 ms 丢包隐藏 —— 缺段用紧邻前段线性衰减填、缺口后首个有效段开头 1 ms 淡入。
+        // 4 段齐全且无跨块缺口时 concealBlock 不改任何字节（与旧版输出逐字节相同），
+        // 只多 4 次位测试；只有真的丢包才走衰减计算（480 次乘加，微秒级）。不发包、不等待、不加延迟。
+        fadeNext = Plc.concealBlock(out, blockBytes, partBytes, curMask, channels, prevTail, fadeNext);
+        if (prevTail.length == partBytes && partBytes > 0 && blockBytes >= partBytes) {
+            System.arraycopy(out, blockBytes - partBytes, prevTail, 0, partBytes);
+        }
         curMask = 0;
         Arrays.fill(curBuf, (byte) 0);
         enqueue(out);
@@ -307,6 +317,8 @@ public class AudioPlayer implements Runnable {
             blockBytes = Math.max(rate / 50 * 2 * channels, 4);
             partBytes = (blockBytes + 3) / 4;
             curBuf = new byte[blockBytes];
+            prevTail = new byte[partBytes];
+            fadeNext = false;
             curMask = 0;
             curStart = -1;
             curLastPcmNs = 0;

@@ -107,6 +107,9 @@ public sealed class MirrorEngine : IDisposable
     public int TvAudioPads { get; private set; }
     public int TvAudioResync { get; private set; }
     public int TvAudioBufMs { get; private set; }
+    public int TvAudioHoles { get; private set; }    // 电视端音频缺段块数（APK 2.2+ 的 ahole，判断音频是否真丢包）
+    public int TvProtocol { get; private set; }      // 电视端声明的协议代号（0 = 未声明，按 pv1 兼容）
+    public int TvCaps { get; private set; }          // 电视端声明的能力位（Proto.Cap*）
     public int TvRssi { get; private set; }
     public DateTime TvStatAt { get; private set; }
     public bool HasTvStats => TvStatAt != default;
@@ -230,6 +233,7 @@ public sealed class MirrorEngine : IDisposable
         Dest = host;
         TvUnrecovered = TvRecovered = TvDropped = TvDecoded = TvVideoSync = 0;
         TvAudioRecovered = TvAudioPads = TvAudioResync = TvAudioBufMs = TvRssi = 0;
+        TvAudioHoles = TvProtocol = TvCaps = 0;
         TvStatAt = default;
         KeyframeRequests = 0;
         _lastKeyFrameReqAt = long.MinValue / 2;
@@ -318,6 +322,8 @@ public sealed class MirrorEngine : IDisposable
                     ConfirmedFrom = ep.Address.ToString();
                     if (s.StartsWith("AIRBRIDGE-TV STAT", StringComparison.Ordinal))
                         ParseTvStat(s);
+                    else if (s.StartsWith("AIRBRIDGE-TV OK", StringComparison.Ordinal))
+                        ParseTvProto(s);      // 2.5 起 OK 尾部带 " pv=2 cap=0x.."；老 APK 不带 → 保持默认值
                     else if (s.StartsWith("AIRBRIDGE-TV NACK", StringComparison.Ordinal))
                         HandleNack(s);
                     else if (s.StartsWith("AIRBRIDGE-TV KEYFRAME", StringComparison.Ordinal))
@@ -333,13 +339,38 @@ public sealed class MirrorEngine : IDisposable
         int i = s.IndexOf(key + "=", StringComparison.Ordinal);
         if (i < 0) return fallback;
         i += key.Length + 1;
+        // 2.5 起支持 0x 十六进制（cap=0x1f）；十进制路径与旧版一致。
+        if (i + 1 < s.Length && s[i] == '0' && (s[i + 1] == 'x' || s[i + 1] == 'X'))
+        {
+            int h = i + 2, hj = h;
+            while (hj < s.Length && Uri.IsHexDigit(s[hj])) hj++;
+            return hj > h && int.TryParse(s.AsSpan(h, hj - h), System.Globalization.NumberStyles.HexNumber,
+                System.Globalization.CultureInfo.InvariantCulture, out var hv) ? hv : fallback;
+        }
         int j = i;
         if (j < s.Length && s[j] == '-') j++;
         while (j < s.Length && char.IsDigit(s[j])) j++;
         return j > i && int.TryParse(s.Substring(i, j - i), out var v) ? v : fallback;
     }
 
-    int _tvLogLoss = -1, _tvLogDrop = -1, _tvLogSync = -1;
+    /// <summary>解析电视端 OK / STAT 里的 "pv=" 与 "cap="（能力协商，只追加不破坏旧解析）。</summary>
+    void ParseTvProto(string s)
+    {
+        int pv = Kv(s, "pv", -1);
+        int cap = Kv(s, "cap", -1);
+        if (pv >= 0 && pv != TvProtocol)
+        {
+            TvProtocol = pv;
+            if (cap >= 0) TvCaps = cap;
+            Log.W($"tvproto pv={pv} cap=0x{(cap >= 0 ? cap : TvCaps):x}");
+        }
+        else if (cap >= 0)
+        {
+            TvCaps = cap;
+        }
+    }
+
+    int _tvLogLoss = -1, _tvLogDrop = -1, _tvLogSync = -1, _tvLogAhole = -1;
     DateTime _tvLogAt = DateTime.MinValue;
 
     void ParseTvStat(string s)
@@ -355,16 +386,19 @@ public sealed class MirrorEngine : IDisposable
         int ar = Kv(s, "arec", -1); if (ar >= 0) TvAudioRecovered = ar;
         int ap = Kv(s, "apad", -1); if (ap >= 0) TvAudioPads = ap;
         int asr = Kv(s, "ares", -1); if (asr >= 0) TvAudioResync = asr;
+        int ah = Kv(s, "ahole", -1); if (ah >= 0) TvAudioHoles = ah;
         int rs = Kv(s, "rssi", -999); if (rs > -999) TvRssi = rs;
+        ParseTvProto(s);
         TvStatAt = DateTime.UtcNow;
         if (loss >= 0) RunAbr(loss, TvStatAt);
-        // 诊断：电视端丢包/解码丢帧/重新同步次数变化时才记一行（最多 1 行/秒），
-        // 真机复测后看 %TEMP%\AirBridge.log 的 tvstat 就能区分“网络丢包”还是“电视解码跟不上”。
-        if ((loss != _tvLogLoss || drop != _tvLogDrop || vsync != _tvLogSync) &&
+        // 诊断：电视端丢包/解码丢帧/重新同步/音频丢块次数变化时才记一行（最多 1 行/秒），
+        // 真机复测后看 %TEMP%\AirBridge.log 的 tvstat 就能区分“网络丢包”还是“电视解码跟不上”，
+        // 以及音频到底有没有丢包（ahole，APK 2.2+；老 APK 为 -1）。
+        if ((loss != _tvLogLoss || drop != _tvLogDrop || vsync != _tvLogSync || ah != _tvLogAhole) &&
             (TvStatAt - _tvLogAt).TotalMilliseconds >= 900)
         {
-            _tvLogLoss = loss; _tvLogDrop = drop; _tvLogSync = vsync; _tvLogAt = TvStatAt;
-            Log.W($"tvstat vloss={loss} vrec={rec} vdrop={drop} vdec={dec} vsync={vsync} abuf={ab} ares={asr}");
+            _tvLogLoss = loss; _tvLogDrop = drop; _tvLogSync = vsync; _tvLogAhole = ah; _tvLogAt = TvStatAt;
+            Log.W($"tvstat vloss={loss} vrec={rec} vdrop={drop} vdec={dec} vsync={vsync} abuf={ab} ares={asr} ahole={ah} pv={TvProtocol}");
         }
     }
 

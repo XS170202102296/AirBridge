@@ -4,6 +4,24 @@ using System.Net.Sockets;
 namespace AirBridge;
 
 /// <summary>
+/// 控制消息的协议代号与能力位（2.5 起；与电视端 tv.airbridge.Proto 一一对应）。
+/// 只追加、不改旧消息前缀：老版本 APK / 电脑端都是 startsWith 或 key=value 容错，多出的 " pv=2 cap=0x.." 会被忽略；
+/// 收到没有 pv 的对端按 pv=1（2.4 及以前）处理，行为不变。协商不占握手 RTT。
+/// </summary>
+public static class Proto
+{
+    public const int V = 2;                              // 线协议基线：2 = 2.3+/APK 2.0+ 的 RTP 与控制格式
+    public const int CapVideoNack = 1 << 0;              // 视频重排窗 + NACK 重传
+    public const int CapKeyframe = 1 << 1;               // 收到 KEYFRAME 后立刻插 IDR
+    public const int CapAudioPcm20 = 1 << 2;             // 音频 = 20 ms 纯 PCM 块均分 4 个等长包（PT 97/98/99）
+    public const int CapStat = 1 << 3;                   // 每秒回 STAT / 解析 STAT
+    public const int CapAudioPlc = 1 << 4;               // 电视端 5 ms 丢包隐藏（衰减 + 淡入）
+    public const int CapAbr = 1 << 5;                    // 电脑端自适应码率
+    public const int PcCaps = CapVideoNack | CapKeyframe | CapAudioPcm20 | CapStat | CapAbr;
+    public const int TvCapsAll = CapVideoNack | CapKeyframe | CapAudioPcm20 | CapStat | CapAudioPlc;
+}
+
+/// <summary>
 /// 把 ffmpeg 吐出的 Annex-B 字节流切成一个个 NAL 单元。
 /// 必须是流式的：pipe 的读边界和 NAL 边界毫无关系，一个 NAL 可能横跨两次 Read。
 /// </summary>
@@ -216,6 +234,12 @@ public sealed class RtpSender : IDisposable
     static readonly byte[] MagicKa = BuildMagic("AIRBRIDGE-KA", 16);
     static readonly byte[] MagicBye = BuildMagic("AIRBRIDGE-BYE", 20);
 
+    // 2.5 起 KA 尾部带 " pv=2 cap=0x2f"（协议代号 + 电脑端能力位）。
+    // 老 APK（1.9–2.1）只检查首字节 'A'、长度 >= 16 与 startsWith("AIRBRIDGE-KA")，多出的字节会被忽略；
+    // 新 APK 用 Proto.tokenInt 无堆分配地读出 pv/cap。BYE 保持 20 字节前缀不变。
+    static readonly byte[] MagicKaV2 = System.Text.Encoding.ASCII.GetBytes(
+        $"AIRBRIDGE-KA pv={Proto.V} cap=0x{Proto.PcCaps:x}");
+
     static byte[] BuildMagic(string text, int size)
     {
         var b = new byte[size];
@@ -231,7 +255,7 @@ public sealed class RtpSender : IDisposable
         }
     }
 
-    public void SendKeepAlive() => SendMagic(MagicKa);
+    public void SendKeepAlive() => SendMagic(MagicKaV2);
 
     public void SendBye()
     {

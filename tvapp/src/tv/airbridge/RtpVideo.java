@@ -62,6 +62,10 @@ public class RtpVideo implements Runnable {
 
     volatile InetAddress lastFrom;
     volatile boolean active;
+    // 对端（电脑端）的协议代号与能力位：APK 2.2 起从 5004 上的带外 KA（"AIRBRIDGE-KA pv=2 cap=0x.."）里解析。
+    // peerProto == 0 表示还没收到过带 pv 的 KA → 按 pv=1（2.4 及以前）处理，行为与 APK 2.1 相同。
+    volatile int peerProto;
+    volatile int peerCaps;
     volatile int lostTotal;
     volatile int recoveredTotal;
     volatile int nackTotal;
@@ -120,6 +124,11 @@ public class RtpVideo implements Runnable {
 
     /** 最近一个数据包来自哪里（用来回执 / NACK / 状态回传）。 */
     public InetAddress remoteAddress() { return lastFrom; }
+
+    /** 对端电脑端的协议代号（0 = 未声明 / 老电脑端）。 */
+    public int peerProtocol() { return peerProto; }
+    /** 对端电脑端声明的能力位（Proto.CAP_*；未声明时为 0）。 */
+    public int peerCaps() { return peerCaps; }
 
     public long lastAnyAt;                // 最近一次收到任何东西（视频包 / 保活心跳）
 
@@ -218,6 +227,12 @@ public class RtpVideo implements Runnable {
                     continue;
                 }
                 if (startsWith(buf, len, "AIRBRIDGE-KA")) {
+                    // 2.5 起 KA 尾部带 " pv=2 cap=0x.."：老电脑端不带 → 保持 peerProto=0（按 pv1 兼容）；
+                    // tokenInt 无堆分配，每 500ms 解析一次，开销可忽略。
+                    int pv = Proto.tokenInt(buf, len, "pv");
+                    int cap = Proto.tokenInt(buf, len, "cap");
+                    if (pv >= 0) peerProto = pv;
+                    if (cap >= 0) peerCaps = cap;
                     lastFrom = p.getAddress();
                     lastAnyAt = System.nanoTime();
                     lastDataAt = System.currentTimeMillis();

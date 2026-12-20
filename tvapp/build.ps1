@@ -21,8 +21,8 @@ param(
     [string]$StorePass = "",
     [string]$KeyAlias = "",
     [string]$KeyPass = "",
-    [int]$VersionCode = 11,
-    [string]$VersionName = "2.1",
+    [int]$VersionCode = 12,
+    [string]$VersionName = "2.2",
     [string]$Out = ""
 )
 $ErrorActionPreference = "Stop"
