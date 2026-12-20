@@ -2,6 +2,43 @@
 
 AirBridge 从「Windows 电脑 → 老安卓电视（Android 4.4.4，armv7 四核 A7 / 1 GB 内存）」的真机目标出发，逐版迭代而来。这里记录每个版本解决的真实问题和做法（含被证伪的假设，避免后来者重走）。
 
+## 2.5 / APK 2.2 — 协议版本与能力协商、音频 5 ms 丢包隐藏、CI 与自动 Release
+
+起因：外部代码评审指出三个真问题——控制包没有协议版本号与能力协商（兼容矩阵靠人工记）、控制面无防护（按决定只写文档，不改代码）、音频丢 1 个 5 ms 载荷包就会让整个 20 ms 块补零。核对代码后确认：实际实现丢包只缺该 5 ms 段（另 3 段照常播放），但"补零"仍是硬切，听感上有一声 click；README 旧表述「20 ms 块补零」也不准确。
+
+### A. 协议版本号 + capability 协商（`pv` / `cap`）
+
+- 不新增握手包、端口或线程：只在已有控制文本消息末尾追加空格分隔 token。
+  - 电脑端 KA：`AIRBRIDGE-KA pv=2 cap=0x2f`（老 APK 只匹配前缀 `AIRBRIDGE-KA`，尾部忽略）。
+  - 电视端上线：`AIRBRIDGE-TV OK pv=2 cap=0x1f`；`STAT` 尾部追加 ` pv=2 cap=0x1f`（老电脑端只认已有 `key=value`，多出来的 token 忽略）。
+- 能力位：`1` 视频 NACK、`2` 关键帧请求、`4` 音频 PCM20、`8` STAT、`16` 音频 PLC、`32` ABR。`CAP_TV = 0x1f`，`CAP_PC = 0x2f`。
+- 解析：`startsWith` 前缀容错 + 逐 token 解析（十六进制只认 `0x` + 合法数字、十进制最多 8 位、负数/非法返回 -1）；缺失按 `pv=1` 兼容，**不阻塞推流**。
+- 电视端：收到 `pv>0` 但缺 `CAP_AUDIO_PCM20`（2.3 之前的旧音频协议）时停用电视端声音并提示；完全不带 `pv` 的老电脑端按 pv1 照常放行。电脑端日志在首次解析到对端协议时写一行 `tvproto pv=2 cap=0x1f`，`tvstat` 行尾带 `pv=`。
+- 开销：带宽 +< 0.5 kbps（每 2 s 一个 KA、每秒一个 STAT 各多 ~20 字节），延迟 0，无新线程 / socket。
+
+### B. 音频 5 ms 丢包隐藏（PLC，仅电视端）
+
+- 每个 20 ms 块 = 4 个 5 ms 段（各 960 B）。某一省缺段时原实现直接补零（从有声硬切到静音再硬切回来）。
+- 新增 `Plc.java`（纯 Java，无分配，复用 `AudioPlayer` 的输出缓冲）：
+  - 块内 4 段全满：**逐字节原样输出，零改动**。
+  - 有缺段：连续缺口成组，整段缺口共用一个从 1 线性衰减到 0 的 16.16 包络，源取紧邻的上一有效段（段 0 缺口用上一块末尾 5 ms `prevTail`；缺口 > 5 ms 时 5 ms 循环；首块无历史补零）；缺口后第一个有效段开头做 1 ms（48 帧）线性淡入。
+  - 块以缺口结尾时给下一块置 `fadeNext`，下一块开头同样淡入。
+- 不动 `primeMs` / jitter 缓冲 / 时序：不发包、不等待、不加延迟、不加带宽；丢包时计算量约 480 次乘加（5–20 µs），稳态零开销。
+- 统计：电视端 `STAT` 增加 `ahole=<丢块数>`；电脑端 `tvstat` 日志与界面显示「音频丢块 N」。仍然**不做音频重传**——是否上"每块单次 NACK"等真机 `ahole` 数据再定，且必须真机 A/B，避免重蹈 1.8/1.9 FEC 颤音覆辙。
+
+### C. 安全（只写文档，不改代码）
+
+- 按决定不在代码里加加密 / 鉴权：明确写出无加密、控制面无鉴权、APK 下载无校验、`pv/cap` 非安全机制的后果，以及用户侧缓解（可信局域网、防火墙只放行专用网络、不要映射公网、访客 SSID 隔离）。见 README「安全与威胁模型」。
+
+### D. 工程化（P1）
+
+- `.github/workflows/ci.yml`：`test`（JVM 63 项）/ `build-windows`（MSVC + .NET 8）/ `build-apk`（Android SDK build-tools 34 + platform 34，支持用仓库 Secrets 正式签名，未配置回退调试签名）；推送 `v*` 标签时 `release` job 自动打包 zip + 单文件 + `SHA256SUMS.txt` 并用 `gh release create --generate-notes` 发布。
+- README 修正措辞：自研的是 RTP / FU-A 封装、重传、重排、ABR、PLC 这层传输胶水，H.264 编解码由系统组件完成；补充自编译调试签名与官方 Release 签名不同、不能覆盖安装需先卸载的说明；音频边界一节改写为"只缺 5 ms 段 + 5 ms PLC + 不做重传"。
+- 测试：新增 `PlcTest`（纯 Java：decayFill / fadeIn / concealBlock 各类缺口、跨块淡入、单声道；Proto 常量、tail/tvHello、tokenInt 边界、老 16 字节 KA），`tests/avctest/run.ps1` 依次跑 AvcDecoder（24 项）与 PlcTest（39 项），共 63 项。
+- `tools/fake_tv_20.py` 同步输出带 `pv/cap` 的 OK/STAT 并统计 `out_of_band_keepalive_with_pv` / `_with_cap`。
+
+**验证（2.5 本地构建）**：JVM 63 项 ALL PASS；伪电视 clean 10 s：625 帧 / 58.6 fps / enc 3.5–3.7 ms、CPU 3.1%，KA 16/16 带 `pv=2 cap=0x2f`，日志 `tvproto pv=2 cap=0x1f`、`tvstat ... ahole=0 pv=2`。尚未做 2.5 真机长时间测试（默认路径与音频全满块不变）。
+
 ## 2.4 / APK 2.1 — 拖动鼠标残影的根因与解码器参考链保护
 
 真机反馈（2.3 / APK 2.0，音频已正常）：拖鼠标电视卡顿时出现两个鼠标，一个是残影。
