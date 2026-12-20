@@ -1,0 +1,145 @@
+name: CI
+
+# 测试 + 三套构建（原生模块 / 电脑端 exe / 电视端 APK）；推送 v* 标签时自动创建 GitHub Release。
+# 说明：GitHub 托管的 windows-latest 自带 Visual Studio 2022（含 MSVC v143 与 Windows SDK），
+#      所以原生模块与 .NET 构建都无需额外安装；Android SDK 由 android-actions/setup-android 准备。
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    name: JVM tests (AvcDecoder + PLC + Proto)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Run JVM tests (no Android device needed)
+        shell: pwsh
+        run: pwsh -NoProfile -File tests/avctest/run.ps1
+
+  build-windows:
+    name: Build Windows (native + .NET)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Build native capture/encoder (MSVC v143, static CRT)
+        shell: pwsh
+        run: pwsh -NoProfile -File native/build.ps1 -Out dist/bin/AirBridge.Native.exe
+      - name: Publish AirBridge.exe (.NET 8, framework-dependent single file)
+        shell: pwsh
+        run: dotnet publish cs/AirBridge/AirBridge.csproj -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -o dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-dist
+          path: |
+            dist/AirBridge.exe
+            dist/bin/AirBridge.Native.exe
+          if-no-files-found: error
+
+  build-apk:
+    name: Build TV APK (Android 4.4, API 19)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Set up Android SDK (build-tools + platform)
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platforms;android-34 build-tools;34.0.0'
+      - name: Build AirBridgeTV.apk
+        shell: pwsh
+        env:
+          # 可选仓库 Secrets：配置后用正式签名（与本地 Release 同一把钥匙），未配置则用自动生成的调试签名
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          $apkOut = Join-Path $PWD 'dist/tv/AirBridgeTV.apk'
+          $work = Join-Path $env:RUNNER_TEMP 'abtv-build'
+          $a = @('-NoProfile', '-File', 'tvapp/build.ps1', '-Jdk', $env:JAVA_HOME, '-AndroidSdk', $env:ANDROID_SDK_ROOT, '-WorkDir', $work, '-Out', $apkOut)
+          if ($env:KS_B64) {
+            $ks = Join-Path $env:RUNNER_TEMP 'release.jks'
+            [IO.File]::WriteAllBytes($ks, [Convert]::FromBase64String($env:KS_B64))
+            $a += @('-Keystore', $ks, '-StorePass', $env:KS_PASS)
+            if ($env:KEY_ALIAS) { $a += @('-KeyAlias', $env:KEY_ALIAS) }
+            if ($env:KEY_PASS) { $a += @('-KeyPass', $env:KEY_PASS) }
+            Write-Host 'Signing APK with repository keystore secret.'
+          } else {
+            Write-Host '::warning::ANDROID_KEYSTORE_BASE64 未配置：APK 将使用自动生成的调试签名（可安装测试，但签名与 Release 包不同、不能覆盖安装）'
+          }
+          & pwsh @a
+          if ($LASTEXITCODE -ne 0) { throw "tvapp/build.ps1 failed ($LASTEXITCODE)" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tv-apk
+          path: dist/tv/AirBridgeTV.apk
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test, build-windows, build-apk]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-dist
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: tv-apk
+          path: dist/tv
+      - name: Package release assets + SHA256SUMS
+        shell: pwsh
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $ver = $tag.TrimStart('v')
+          $pkg = "AirBridge-$ver"
+          $stage = Join-Path $PWD "out/$pkg"
+          New-Item -ItemType Directory -Force -Path "$stage/bin", "$stage/tv", 'out' | Out-Null
+          Copy-Item dist/AirBridge.exe "$stage/AirBridge.exe"
+          Copy-Item dist/bin/AirBridge.Native.exe "$stage/bin/AirBridge.Native.exe"
+          Copy-Item dist/tv/AirBridgeTV.apk "$stage/tv/AirBridgeTV.apk"
+          Copy-Item README.md "$stage/README.md"
+          $zip = Join-Path $PWD "out/$pkg-win-x64.zip"
+          if (Test-Path $zip) { Remove-Item $zip -Force }
+          Compress-Archive -Path $stage -DestinationPath $zip
+          Copy-Item dist/AirBridge.exe 'out/AirBridge.exe'
+          Copy-Item dist/bin/AirBridge.Native.exe 'out/AirBridge.Native.exe'
+          Copy-Item dist/tv/AirBridgeTV.apk 'out/AirBridgeTV.apk'
+          $files = @("$pkg-win-x64.zip", 'AirBridge.exe', 'AirBridge.Native.exe', 'AirBridgeTV.apk')
+          $sha = foreach ($f in $files) {
+            "{0}  {1}" -f (Get-FileHash (Join-Path 'out' $f) -Algorithm SHA256).Hash.ToLower(), $f
+          }
+          $sha | Set-Content 'out/SHA256SUMS.txt' -Encoding ascii
+          $sha | ForEach-Object { Write-Host $_ }
+      - name: Create GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $ver = $tag.TrimStart('v')
+          $zip = "out/AirBridge-$ver-win-x64.zip"
+          $assets = @($zip, 'out/AirBridge.exe', 'out/AirBridge.Native.exe', 'out/AirBridgeTV.apk', 'out/SHA256SUMS.txt')
+          gh release create $tag --title "AirBridge $tag" --generate-notes @assets
+          if ($LASTEXITCODE -ne 0) { throw "gh release create failed ($LASTEXITCODE)" }
