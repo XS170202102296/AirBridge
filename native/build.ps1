@@ -41,7 +41,9 @@ if (-not (Test-Path (Join-Path $cppwinrt 'winrt\base.h'))) { throw "C++/WinRT �
 if ($Clean -and (Test-Path $obj)) { Remove-Item $obj -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $obj | Out-Null
 
-$defines = '/DNDEBUG /DWIN32_LEAN_AND_MEAN /DNOMINMAX /DUNICODE /D_UNICODE'
+# _SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS：C++/WinRT 头文件会带进 <experimental/coroutine>，
+# VS 2026（MSVC 14.5x）起默认把它当错误 STL1011，需要显式静音（旧版 MSVC 会忽略这个宏）。
+$defines = '/DNDEBUG /DWIN32_LEAN_AND_MEAN /DNOMINMAX /DUNICODE /D_UNICODE /D_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS'
 $flags = "/nologo /std:c++17 /utf-8 /EHsc /O2 /Oi /Ot /GL /MT /GS- /Gy /Gw $defines /I `"$cppwinrt`""
 $libs = 'd3d11.lib dxgi.lib mfplat.lib mfuuid.lib mf.lib wmcodecdspuuid.lib ole32.lib oleaut32.lib user32.lib windowsapp.lib shlwapi.lib'
 $outDir = Split-Path -Parent $Out
